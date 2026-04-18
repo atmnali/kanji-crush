@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import templeBackground from "./assets/temple-sunset.png";
+import relaxLoopTrack from "./assets/wind-through-the-garden.mp3";
 
 const BOARD_SIZE = 8;
 const STARTING_SCORE = 5;
 const STARTING_LIVES = 3;
+const MATCH_SFX_DURATION_SECONDS = 0.33;
+const RELAX_TRACK_VOLUME = 0.42;
 
 const KANJI_POOL = [
   { char: "一", difficulty: "easy", points: 1, weight: 6 },
@@ -245,11 +248,21 @@ function loadBestScore() {
   return Number.isFinite(saved) && saved > 0 ? saved : STARTING_SCORE;
 }
 
-function getMissionForLevel(level) {
-  return {
-    targetKanji: 5 + (level - 1) * 2,
-    timeLimit: Math.max(4, 10 - Math.floor((level - 1) / 2))
-  };
+function createNoiseBuffer(audioContext, durationSeconds) {
+  const frameCount = Math.ceil(audioContext.sampleRate * durationSeconds);
+  const noiseBuffer = audioContext.createBuffer(
+    1,
+    frameCount,
+    audioContext.sampleRate
+  );
+  const data = noiseBuffer.getChannelData(0);
+
+  for (let index = 0; index < frameCount; index += 1) {
+    const decay = 1 - index / frameCount;
+    data[index] = (Math.random() * 2 - 1) * decay;
+  }
+
+  return noiseBuffer;
 }
 
 export default function App() {
@@ -259,14 +272,11 @@ export default function App() {
   const [lives, setLives] = useState(STARTING_LIVES);
   const [bestScore, setBestScore] = useState(() => loadBestScore());
   const [gameMode, setGameMode] = useState("freeplay");
-  const [missionLevel, setMissionLevel] = useState(1);
-  const [missionProgress, setMissionProgress] = useState(0);
-  const [timeLeft, setTimeLeft] = useState(getMissionForLevel(1).timeLimit);
-  const [status, setStatus] = useState(
-    "Freeplay: match identical kanji and build score."
-  );
+  const [status, setStatus] = useState("Match identical kanji and build score.");
   const [gameOver, setGameOver] = useState(false);
-  const currentMission = getMissionForLevel(missionLevel);
+  const audioContextRef = useRef(null);
+  const whipNoiseBufferRef = useRef(null);
+  const relaxAudioRef = useRef(null);
 
   useEffect(() => {
     if (score > bestScore) {
@@ -281,46 +291,148 @@ export default function App() {
   }, [bestScore]);
 
   useEffect(() => {
-    if (gameMode !== "missions" || gameOver) {
+    return () => {
+      if (audioContextRef.current) {
+        audioContextRef.current.close().catch(() => {});
+        audioContextRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
       return;
     }
 
-    if (timeLeft <= 0) {
-      setGameOver(true);
-      setStatus(`Mission ${missionLevel} failed. Time is up.`);
+    const relaxAudio = new Audio(relaxLoopTrack);
+    relaxAudio.loop = true;
+    relaxAudio.preload = "auto";
+    relaxAudio.volume = RELAX_TRACK_VOLUME;
+    relaxAudioRef.current = relaxAudio;
+
+    return () => {
+      relaxAudio.pause();
+      relaxAudio.currentTime = 0;
+      relaxAudioRef.current = null;
+    };
+  }, []);
+
+  function setRelaxMusicPlaying(shouldPlay) {
+    const relaxAudio = relaxAudioRef.current;
+    if (!relaxAudio) {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      setTimeLeft((previousTime) => Math.max(previousTime - 1, 0));
-    }, 1000);
+    if (!shouldPlay) {
+      relaxAudio.pause();
+      relaxAudio.currentTime = 0;
+      return;
+    }
 
-    return () => window.clearTimeout(timer);
-  }, [gameMode, gameOver, missionLevel, timeLeft]);
+    const playPromise = relaxAudio.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+  }
 
-  function startMode(mode) {
-    const firstMission = getMissionForLevel(1);
-    setGameMode(mode);
+  function playMatchWhipSound() {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      return;
+    }
+
+    if (!audioContextRef.current) {
+      audioContextRef.current = new AudioContextClass();
+    }
+
+    const audioContext = audioContextRef.current;
+    if (audioContext.state === "suspended") {
+      audioContext.resume().catch(() => {});
+    }
+
+    if (
+      !whipNoiseBufferRef.current ||
+      whipNoiseBufferRef.current.sampleRate !== audioContext.sampleRate
+    ) {
+      whipNoiseBufferRef.current = createNoiseBuffer(
+        audioContext,
+        MATCH_SFX_DURATION_SECONDS
+      );
+    }
+
+    const startAt = audioContext.currentTime;
+    const stopAt = startAt + MATCH_SFX_DURATION_SECONDS;
+
+    const masterGain = audioContext.createGain();
+    masterGain.gain.setValueAtTime(0.16, startAt);
+    masterGain.connect(audioContext.destination);
+
+    const noiseSource = audioContext.createBufferSource();
+    noiseSource.buffer = whipNoiseBufferRef.current;
+
+    const noiseFilter = audioContext.createBiquadFilter();
+    noiseFilter.type = "bandpass";
+    noiseFilter.Q.setValueAtTime(1.2, startAt);
+    noiseFilter.frequency.setValueAtTime(3400, startAt);
+    noiseFilter.frequency.exponentialRampToValueAtTime(650, stopAt);
+
+    const noiseGain = audioContext.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, startAt);
+    noiseGain.gain.exponentialRampToValueAtTime(0.8, startAt + 0.016);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+
+    const bladeTone = audioContext.createOscillator();
+    bladeTone.type = "triangle";
+    bladeTone.frequency.setValueAtTime(1200, startAt);
+    bladeTone.frequency.exponentialRampToValueAtTime(140, stopAt);
+
+    const toneGain = audioContext.createGain();
+    toneGain.gain.setValueAtTime(0.0001, startAt);
+    toneGain.gain.exponentialRampToValueAtTime(0.2, startAt + 0.009);
+    toneGain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+
+    noiseSource.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(masterGain);
+
+    bladeTone.connect(toneGain);
+    toneGain.connect(masterGain);
+
+    noiseSource.start(startAt);
+    bladeTone.start(startAt);
+    noiseSource.stop(stopAt);
+    bladeTone.stop(stopAt);
+
+    window.setTimeout(() => {
+      masterGain.disconnect();
+    }, Math.ceil((MATCH_SFX_DURATION_SECONDS + 0.05) * 1000));
+  }
+
+  function resetRun(mode = gameMode) {
     setBoard(createSafeBoard());
     setSelected(null);
     setScore(STARTING_SCORE);
     setLives(STARTING_LIVES);
     setGameOver(false);
-    setMissionLevel(1);
-    setMissionProgress(0);
-    setTimeLeft(firstMission.timeLimit);
-
-    if (mode === "missions") {
-      setStatus(
-        `Mission 1: Match ${firstMission.targetKanji} kanji in ${firstMission.timeLimit}s.`
-      );
+    if (mode === "relax") {
+      setStatus("Relax mode: looping garden wind soundtrack is active.");
     } else {
-      setStatus("Freeplay: match identical kanji and build score.");
+      setStatus("Match identical kanji and build score.");
     }
   }
 
+  function startMode(mode) {
+    setGameMode(mode);
+    setRelaxMusicPlaying(mode === "relax");
+    resetRun(mode);
+  }
+
   function restartGame() {
-    startMode(gameMode);
+    resetRun(gameMode);
   }
 
   function handleTileClick(row, col) {
@@ -358,25 +470,15 @@ export default function App() {
 
         if (nextLives <= 0) {
           setGameOver(true);
-          if (gameMode === "missions") {
-            setStatus(`Mission ${missionLevel} failed. No lives left.`);
-          } else {
-            setStatus(
-              `Wrong match: ${firstTile.char} then ${clickedTile.char}. No lives left.`
-            );
-          }
+          setStatus(
+            `Wrong match: ${firstTile.char} then ${clickedTile.char}. No lives left.`
+          );
           return 0;
         }
 
-        if (gameMode === "missions") {
-          setStatus(
-            `Wrong match. ${nextLives} lives left. Mission ${missionLevel}: ${missionProgress}/${currentMission.targetKanji}.`
-          );
-        } else {
-          setStatus(
-            `Wrong match: ${firstTile.char} then ${clickedTile.char}. ${nextLives} lives left.`
-          );
-        }
+        setStatus(
+          `Wrong match: ${firstTile.char} then ${clickedTile.char}. ${nextLives} lives left.`
+        );
         return nextLives;
       });
       return;
@@ -407,28 +509,8 @@ export default function App() {
     });
     setScore((previousScore) => previousScore + gainedPoints);
     setSelected(null);
-
-    if (gameMode === "missions") {
-      const progressAfterMatch = missionProgress + 2;
-
-      if (progressAfterMatch >= currentMission.targetKanji) {
-        const nextLevel = missionLevel + 1;
-        const nextMission = getMissionForLevel(nextLevel);
-        setMissionLevel(nextLevel);
-        setMissionProgress(0);
-        setTimeLeft(nextMission.timeLimit);
-        setStatus(
-          `Mission ${missionLevel} complete! Mission ${nextLevel}: match ${nextMission.targetKanji} kanji in ${nextMission.timeLimit}s.`
-        );
-      } else {
-        setMissionProgress(progressAfterMatch);
-        setStatus(
-          `Mission ${missionLevel}: ${progressAfterMatch}/${currentMission.targetKanji} kanji. ${timeLeft}s left.`
-        );
-      }
-    } else {
-      setStatus(`Matched ${firstTile.char}: +${gainedPoints} points.`);
-    }
+    playMatchWhipSound();
+    setStatus(`Matched ${firstTile.char}: +${gainedPoints} points.`);
   }
 
   return (
@@ -442,8 +524,8 @@ export default function App() {
           <p className="game-tag">Phone Mode</p>
           <h1>Kanji Crush</h1>
           <p className="subtitle">
-            {gameMode === "missions"
-              ? `Mission ${missionLevel}: ${missionProgress}/${currentMission.targetKanji} kanji`
+            {gameMode === "relax"
+              ? "Relax mode: looped soundtrack + steady matching."
               : "Tap one kanji, then tap the same one."}
           </p>
         </header>
@@ -458,10 +540,10 @@ export default function App() {
           </button>
           <button
             type="button"
-            className={`mode-btn ${gameMode === "missions" ? "active" : ""}`}
-            onClick={() => startMode("missions")}
+            className={`mode-btn ${gameMode === "relax" ? "active" : ""}`}
+            onClick={() => startMode("relax")}
           >
-            Missions
+            Relax
           </button>
         </section>
 
@@ -475,10 +557,8 @@ export default function App() {
             <strong>{lives}</strong>
           </div>
           <div className="metric">
-            <span className="metric-label">
-              {gameMode === "missions" ? "Timer" : "Best"}
-            </span>
-            <strong>{gameMode === "missions" ? `${timeLeft}s` : bestScore}</strong>
+            <span className="metric-label">Best</span>
+            <strong>{bestScore}</strong>
           </div>
           <button type="button" className="restart-btn" onClick={restartGame}>
             New Run
@@ -516,11 +596,7 @@ export default function App() {
           {gameOver ? (
             <div className="game-over-panel">
               <h2>Game Over</h2>
-              <p>
-                {gameMode === "missions" && timeLeft === 0
-                  ? "Mission timer ended."
-                  : "You ran out of lives."}
-              </p>
+              <p>You ran out of lives.</p>
               <p>Try again and match identical symbols.</p>
               <button type="button" className="restart-btn" onClick={restartGame}>
                 Restart

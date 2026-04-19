@@ -7,6 +7,8 @@ const STARTING_SCORE = 5;
 const STARTING_LIVES = 3;
 const MATCH_SFX_DURATION_SECONDS = 0.33;
 const RELAX_TRACK_VOLUME = 0.42;
+const BEST_SCORE_STORAGE_KEY = "kanji-combo-best";
+const LEGACY_BEST_SCORE_STORAGE_KEY = "kanji-crush-best";
 
 const KANJI_POOL = [
   { char: "一", difficulty: "easy", points: 1, weight: 6 },
@@ -244,8 +246,19 @@ function loadBestScore() {
     return STARTING_SCORE;
   }
 
-  const saved = Number(window.localStorage.getItem("kanji-crush-best"));
-  return Number.isFinite(saved) && saved > 0 ? saved : STARTING_SCORE;
+  const saved = Number(window.localStorage.getItem(BEST_SCORE_STORAGE_KEY));
+  if (Number.isFinite(saved) && saved > 0) {
+    return saved;
+  }
+
+  const legacySaved = Number(
+    window.localStorage.getItem(LEGACY_BEST_SCORE_STORAGE_KEY)
+  );
+  if (Number.isFinite(legacySaved) && legacySaved > 0) {
+    return legacySaved;
+  }
+
+  return STARTING_SCORE;
 }
 
 function createNoiseBuffer(audioContext, durationSeconds) {
@@ -286,7 +299,7 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      window.localStorage.setItem("kanji-crush-best", String(bestScore));
+      window.localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(bestScore));
     }
   }, [bestScore]);
 
@@ -522,7 +535,7 @@ export default function App() {
       <section className="game-card">
         <header className="title-area">
           <p className="game-tag">Phone Mode</p>
-          <h1>Kanji Crush</h1>
+          <h1>Kanji Combo</h1>
           <p className="subtitle">
             {gameMode === "relax"
               ? "Relax mode: looped soundtrack + steady matching."

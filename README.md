@@ -1,4 +1,4 @@
-# Kanji Crush
+# Kanji Combo
 
 Infinite React puzzle game themed around Japanese temple art.
 
